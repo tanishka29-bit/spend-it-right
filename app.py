@@ -1,4 +1,5 @@
 """Spend It Right: campaign planner. Prices are SIMULATED."""
+import json
 import re
 
 import pandas as pd
@@ -29,6 +30,51 @@ def read_budget(text):
     return int(rupees.group(1)) if rupees else None
 
 
+def ask_llm(instruction, text):
+    """Returns a dict, or None if Gemini is unavailable."""
+    try:
+        from google import genai
+        client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    except Exception:
+        return None
+    for model in ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"]:
+        try:
+            out = client.models.generate_content(
+                model=model, contents=instruction + "\nUser text: " + text,
+                config={"response_mime_type": "application/json"})
+            result = json.loads(out.text)
+            if isinstance(result, dict):
+                return result
+        except Exception:
+            continue
+    return None
+
+
+def understand_goal(goal):
+    r = ask_llm('Return JSON {"beauty": true or false, "budget": integer rupees or null}. '
+                'beauty is true for skincare, sunscreen, makeup or cosmetics campaigns. '
+                'Use only a budget the user stated.', goal)
+    if r is None:  # backup rules
+        words = "sunscreen|skin|beauty|makeup|cosmetic"
+        return bool(re.search(words, goal.lower())), read_budget(goal)
+    budget = read_budget(goal) or r.get("budget")
+    return bool(r.get("beauty")), int(budget) if budget else None
+
+
+def understand_message(message):
+    """Turns free wording into a command the rules below can follow."""
+    r = ask_llm('Return JSON {"action": "budget", "remove", "why" or "other", '
+                '"creator": integer or null, "budget": integer rupees or null}. '
+                'Use only numbers the user stated.', message)
+    if r is None:
+        return message
+    if r.get("action") == "budget" and r.get("budget"):
+        return f"cut to ₹{int(r['budget'])}"
+    if r.get("action") in ("remove", "why") and r.get("creator"):
+        return f"{r['action']} Creator_{int(r['creator']):03d}"
+    return "other" if r.get("action") == "other" else message
+
+
 def reason(c):
     parts = [f"{c.beauty_share:.0%} of recent videos are about beauty or skin",
              f"expected {c.predicted_mid:,.0f} views "
@@ -57,17 +103,19 @@ state.setdefault("approved", False)
 goal = st.text_input("What do you want to achieve?",
                      placeholder="Sunscreen launch for college students, ₹10 lakh")
 if st.button("Make my plan"):
-    if not re.search("sunscreen|skin|beauty|makeup|cosmetic", goal.lower()):
+    beauty, budget = understand_goal(goal)
+    if not beauty:
         st.info("This prototype only plans beauty and skincare campaigns.")
-    elif not read_budget(goal):
+    elif not budget:
         st.info("Add your budget, for example: ₹10 lakh.")
     else:
-        state.budget, state.removed = read_budget(goal), set()
+        state.budget, state.removed = budget, set()
         state.reply, state.approved = "", False
 
 if state.budget:
     message = st.chat_input("Try: Why not Creator_012? / Remove Creator_012 / Cut to 6 lakh")
     if message:
+        message = understand_message(message)
         found = re.search(r"creator[_ ]?(\d+)", message.lower())
         name = f"Creator_{int(found.group(1)):03d}" if found else None
         new_budget = read_budget(message)
