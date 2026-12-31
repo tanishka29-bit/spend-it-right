@@ -6,15 +6,15 @@ import pandas as pd
 import streamlit as st
 
 
-def make_plan(data, budget, removed):
+def make_plan(data, budget, removed, audit=True):
     """Best expected views per rupee, adjusted by the trend and audit agents."""
     pool = data[(data.beauty_share >= 0.2) & ~data.creator_id.isin(removed)].copy()
-    weight = pool.check_flag.map({True: 0.7, False: 1.0})
+    weight = pool.check_flag.map({True: 0.7 if audit else 1.0, False: 1.0})
     pool["score"] = (pool.predicted_mid * pool.trend * weight
                      / pool.price_simulated.clip(lower=budget / 10))
     left, chosen = budget, []
     for _, c in pool.sort_values("score", ascending=False).iterrows():
-        cap = (0.1 if c.check_flag else 0.3) * budget  # less money if flagged
+        cap = (0.1 if audit and c.check_flag else 0.3) * budget  # less money if flagged
         if len(chosen) < 10 and c.price_simulated <= min(left, cap):
             chosen.append(c)
             left -= c.price_simulated
@@ -75,10 +75,24 @@ def understand_message(message):
     return "other" if r.get("action") == "other" else message
 
 
+def why_left_out(c, budget, removed):
+    if c.creator_id in removed:
+        return "You removed this creator."
+    if c.beauty_share < 0.2:
+        return "Brand fit: under 20% of recent videos are about beauty or skin."
+    if c.price_simulated > 0.3 * budget:
+        return "Price is above the 30% limit for one creator."
+    if c.check_flag and c.price_simulated > 0.1 * budget:
+        return "Flagged for checking, and price is above the 10% limit for flagged creators."
+    return "Other choices scored higher or used up the budget or the 10 places."
+
+
 def reason(c):
     parts = [f"{c.beauty_share:.0%} of recent videos are about beauty or skin",
              f"expected {c.predicted_mid:,.0f} views "
              f"(range {c.predicted_low:,.0f} to {c.predicted_high:,.0f})"]
+    if c.get("usual_views", 0) > 0:
+        parts.append(f"that is {c.predicted_mid / c.usual_views:.1f}x their usual views")
     if c.check_flag:
         parts.append("please check the numbers: unusual like rate or view spike")
     return "; ".join(parts) + "."
@@ -133,12 +147,8 @@ if state.budget:
             c = data[data.creator_id == name].iloc[0]
             if not now.empty and name in set(now.creator_id):
                 why = "It is in the plan."
-            elif name in state.removed:
-                why = "You removed it."
-            elif c.beauty_share < 0.2:
-                why = "Left out: too little beauty content."
             else:
-                why = "Left out: other choices fit the budget and limits better."
+                why = why_left_out(c, state.budget, state.removed)
             state.reply = (f"{name}: {why} Simulated price ₹{c.price_simulated:,.0f}. "
                            f"{reason(c)}")
 
@@ -159,6 +169,26 @@ if state.budget:
         st.subheader("Why these creators")
         for _, c in plan.iterrows():
             st.write(f"**{c.creator_id}:** {reason(c)}")
+        picked = set(plan.creator_id)
+        st.subheader("Where my agents disagree")
+        no_audit, _ = make_plan(data, state.budget, state.removed, audit=False)
+        clashes = [c for _, c in no_audit.iterrows() if c.check_flag]
+        for c in clashes:
+            verdict = ("Kept, within the smaller limit. Please check before paying."
+                       if c.creator_id in picked else
+                       "Left out. " + why_left_out(c, state.budget, state.removed))
+            st.write(f"**{c.creator_id}:** Influencer Intel expects "
+                     f"{c.predicted_mid:,.0f} views, but the Auditor flagged the numbers. {verdict}")
+        if not clashes:
+            st.write("No flagged creator would have made this plan, even without the audit.")
+
+        st.subheader("What I gave up")
+        others = data[~data.creator_id.isin(picked)].copy()
+        others["per_rupee"] = others.predicted_mid / others.price_simulated
+        for _, c in others.nlargest(5, "per_rupee").iterrows():
+            st.write(f"**{c.creator_id}:** {c.predicted_mid:,.0f} expected views for "
+                     f"₹{c.price_simulated:,.0f}. {why_left_out(c, state.budget, state.removed)}")
+
         st.subheader("What could prove this wrong")
         st.write("The data is from 2019, prices are made up, one video can do far "
                  "worse or better than expected, and beauty topics showed little growth.")
