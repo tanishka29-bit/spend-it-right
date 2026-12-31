@@ -115,16 +115,30 @@ state.setdefault("reply", "")
 state.setdefault("approved", False)
 
 st.markdown("""<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap');
 @keyframes rise {from {opacity:0; transform:translateY(18px)} to {opacity:1; transform:none}}
-@keyframes flow {0% {background-position:0% 50%} 50% {background-position:100% 50%} 100% {background-position:0% 50%}}
-.hero {padding:28px; border-radius:18px; color:white; margin-bottom:16px;
-  background:linear-gradient(120deg,#4c1d95,#7c3aed,#0e7490); background-size:200% 200%;
-  animation:flow 9s ease infinite, rise .7s ease}
-.hero h2 {color:white; margin:0}
-.card {border:1px solid rgba(128,128,128,.35); border-radius:14px; padding:14px; min-height:120px;
-  animation:rise .9s ease; transition:transform .2s}
-.card:hover {transform:translateY(-4px)}
-[data-testid="stMetric"], [data-testid="stExpander"] {animation:rise .6s ease}
+@keyframes glow {0%,100% {opacity:.55} 50% {opacity:1}}
+.stApp {background:radial-gradient(circle at 15% 0%,#2a1b6b 0,transparent 42%),
+  radial-gradient(circle at 90% 15%,#0c4a66 0,transparent 38%),#080c1f; color:#eef0ff; font-family:Inter,sans-serif}
+header[data-testid="stHeader"] {background:transparent}
+.stApp p, .stApp label, .stApp li, .stApp h1, .stApp h2, .stApp h3 {color:#eef0ff}
+h1,h2,h3 {font-family:'Space Grotesk',sans-serif !important}
+.hero {text-align:center; padding:26px 10px 10px; animation:rise .7s ease}
+.hero h1 {font-size:clamp(2rem,5vw,3.6rem); line-height:1.1; margin:0;
+  background:linear-gradient(90deg,#fff,#c4b5fd,#67e8f9); -webkit-background-clip:text; -webkit-text-fill-color:transparent}
+.pill {display:inline-block; padding:4px 14px; border-radius:99px; border:1px solid #6d5ce7;
+  margin-bottom:14px; font-size:.85rem; animation:glow 3s infinite}
+.card {background:rgba(255,255,255,.05); border:1px solid rgba(167,139,250,.35); border-radius:16px;
+  padding:18px; min-height:130px; margin-top:14px; animation:rise .9s ease; transition:.25s}
+.card:hover {transform:translateY(-5px); border-color:#67e8f9; box-shadow:0 8px 30px rgba(103,232,249,.18)}
+.stApp input {background:#141a36 !important; color:#fff !important}
+.stApp button {background:rgba(255,255,255,.06); color:#eef0ff; border:1px solid rgba(167,139,250,.45); border-radius:12px}
+.stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"] {
+  background:linear-gradient(90deg,#7c3aed,#0891b2); border:0; color:#fff}
+[data-testid="stMetric"] {background:rgba(255,255,255,.05); border-radius:14px; padding:12px; animation:rise .6s ease}
+[data-testid="stMetricValue"] {color:#fff}
+[data-testid="stExpander"] {background:rgba(255,255,255,.04); border-radius:12px; animation:rise .6s ease}
+[data-testid="stExpander"] summary:hover {color:#67e8f9}
 @media (prefers-reduced-motion: reduce) {* {animation:none !important}}
 </style>""", unsafe_allow_html=True)
 
@@ -138,20 +152,17 @@ def use_example(text):
 
 
 if not state.budget:
-    st.markdown('<div class="hero"><h2>Tell me your goal. I will plan the spend.</h2>'
-                'Who to back, how much to pay, what to expect and what to check.</div>',
+    st.markdown('<div class="hero"><span class="pill">3 agents · 1 clear decision</span>'
+                '<h1>Spend your creator budget<br>on views, not followers.</h1>'
+                '<p>Say what you want to launch. See who to back, what to pay and what to check.</p></div>',
                 unsafe_allow_html=True)
-    for col, (title, body) in zip(st.columns(3), [
-            ("1. Say your goal", "One sentence with a product and a budget."),
-            ("2. Question the plan", "Ask why, remove a creator or change the budget."),
-            ("3. Approve", "Download the plan when you are happy.")]):
-        col.markdown(f'<div class="card"><b>{title}</b><br>{body}</div>', unsafe_allow_html=True)
-    st.write("Try an example:")
-    for text in EXAMPLES:
-        st.button(text, on_click=use_example, args=(text,))
 
 goal = st.text_input("What do you want to achieve?", key="goal",
                      placeholder="Sunscreen launch for college students, ₹10 lakh")
+if not state.budget:
+    st.caption("Or try an example")
+    for col, text in zip(st.columns(3), EXAMPLES):
+        col.button(text, on_click=use_example, args=(text,), use_container_width=True)
 run = state.pop("run", False)
 if st.button("Make my plan", type="primary") or run:
     beauty, budget = understand_goal(goal)
@@ -170,6 +181,13 @@ if st.button("Make my plan", type="primary") or run:
         state.history = []
         st.rerun()
         state.reply, state.approved = "", False
+
+if not state.budget:
+    for col, (title, body) in zip(st.columns(3), [
+            ("📈 Trend Scout", "Checks whether your topic is growing or flat."),
+            ("🎯 Influencer Intel", "A trained model predicts each creator's views, with a range."),
+            ("🛡️ Campaign Auditor", "Flags unusual numbers and checks brand fit.")]):
+        col.markdown(f'<div class="card"><h3>{title}</h3>{body}</div>', unsafe_allow_html=True)
 
 if state.budget:
     typed = st.chat_input("Ask me: why not a creator, remove one, or change the budget")
