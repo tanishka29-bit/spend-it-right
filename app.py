@@ -114,20 +114,66 @@ state.setdefault("removed", set())
 state.setdefault("reply", "")
 state.setdefault("approved", False)
 
-goal = st.text_input("What do you want to achieve?",
+st.markdown("""<style>
+@keyframes rise {from {opacity:0; transform:translateY(18px)} to {opacity:1; transform:none}}
+@keyframes flow {0% {background-position:0% 50%} 50% {background-position:100% 50%} 100% {background-position:0% 50%}}
+.hero {padding:28px; border-radius:18px; color:white; margin-bottom:16px;
+  background:linear-gradient(120deg,#4c1d95,#7c3aed,#0e7490); background-size:200% 200%;
+  animation:flow 9s ease infinite, rise .7s ease}
+.hero h2 {color:white; margin:0}
+.card {border:1px solid rgba(128,128,128,.35); border-radius:14px; padding:14px; min-height:120px;
+  animation:rise .9s ease; transition:transform .2s}
+.card:hover {transform:translateY(-4px)}
+[data-testid="stMetric"], [data-testid="stExpander"] {animation:rise .6s ease}
+@media (prefers-reduced-motion: reduce) {* {animation:none !important}}
+</style>""", unsafe_allow_html=True)
+
+EXAMPLES = ["Sunscreen launch for college students, ₹10 lakh",
+            "New makeup range for young adults, ₹6 lakh",
+            "Skincare kit launch, ₹3 lakh"]
+
+
+def use_example(text):
+    state.goal, state.run = text, True
+
+
+if not state.budget:
+    st.markdown('<div class="hero"><h2>Tell me your goal. I will plan the spend.</h2>'
+                'Who to back, how much to pay, what to expect and what to check.</div>',
+                unsafe_allow_html=True)
+    for col, (title, body) in zip(st.columns(3), [
+            ("1. Say your goal", "One sentence with a product and a budget."),
+            ("2. Question the plan", "Ask why, remove a creator or change the budget."),
+            ("3. Approve", "Download the plan when you are happy.")]):
+        col.markdown(f'<div class="card"><b>{title}</b><br>{body}</div>', unsafe_allow_html=True)
+    st.write("Try an example:")
+    for text in EXAMPLES:
+        st.button(text, on_click=use_example, args=(text,))
+
+goal = st.text_input("What do you want to achieve?", key="goal",
                      placeholder="Sunscreen launch for college students, ₹10 lakh")
-if st.button("Make my plan"):
+run = state.pop("run", False)
+if st.button("Make my plan", type="primary") or run:
     beauty, budget = understand_goal(goal)
     if not beauty:
-        st.info("This prototype only plans beauty and skincare campaigns.")
+        state.budget = None
+        st.warning("I can't plan that one yet. My data was checked for **beauty and skincare** "
+                   "only, so I won't guess for other products.")
+        st.write("Try something like one of these:")
+        for text in EXAMPLES:
+            st.button(text, on_click=use_example, args=(text,), key="help " + text)
     elif not budget:
         st.info("Add your budget, for example: ₹10 lakh.")
     else:
         state.budget, state.removed = budget, set()
+        state.now = state.before = None
+        state.history = []
+        st.rerun()
         state.reply, state.approved = "", False
 
 if state.budget:
-    message = st.chat_input("Try: Why not Creator_012? / Remove Creator_012 / Cut to 6 lakh")
+    typed = st.chat_input("Ask me: why not a creator, remove one, or change the budget")
+    message = typed or state.pop("quick", None)
     if message:
         message = understand_message(message)
         found = re.search(r"creator[_ ]?(\d+)", message.lower())
@@ -137,7 +183,8 @@ if state.budget:
             state.budget, state.approved = new_budget, False
             state.reply = f"Budget changed to ₹{new_budget:,}."
         elif name not in set(data.creator_id):
-            state.reply = "Name a creator from the data, or give a new budget."
+            state.reply = ("I can help with this campaign only. Try: why not Creator_012, "
+                           "remove Creator_012, or cut the budget to 6 lakh.")
         elif "remove" in message.lower():
             state.removed.add(name)
             state.approved = False
@@ -154,45 +201,103 @@ if state.budget:
 
     plan, left = make_plan(data, state.budget, state.removed)
     if state.reply:
-        st.info(state.reply)
+        st.chat_message("assistant").write(state.reply)
     if plan.empty:
         st.info("No creator fits this budget. Try a bigger one.")
-    else:
-        st.subheader(f"Plan for ₹{state.budget:,}")
-        table = plan[["creator_id", "price_simulated", "predicted_low",
-                      "predicted_mid", "predicted_high", "check_flag"]].copy()
-        table.columns = ["Creator", "Price (simulated)", "Low views",
-                         "Expected views", "High views", "Please check"]
-        st.dataframe(table, hide_index=True)
-        st.write(f"Expected views, added up: {plan.predicted_mid.sum():,.0f}")
-        st.write(f"Money not used: ₹{left:,.0f}")
-        st.subheader("Why these creators")
+        st.stop()
+
+    picked = set(plan.creator_id)
+    views = plan.predicted_mid.sum()
+    now = (state.budget, frozenset(picked), views)
+    if state.get("now") != now:
+        state.before, state.now = state.get("now"), now
+        state.setdefault("history", []).append(
+            {"Budget (₹)": state.budget, "Creators": len(plan), "Expected views": round(views)})
+
+    st.subheader(f"My recommendation: back {len(plan)} creators")
+    st.write("I chose beauty creators with the most expected views per rupee, "
+             "with limits so no single creator takes too much.")
+    x, y, z = st.columns(3)
+    x.metric("Money used", f"₹{state.budget - left:,.0f}", f"of ₹{state.budget:,}", delta_color="off")
+    y.metric("Expected views (rough total)", f"{views:,.0f}")
+    z.metric("To check before paying", int(plan.check_flag.sum()))
+
+    if state.before:
+        b_budget, b_ids, b_views = state.before
+        added = ", ".join(sorted(picked - b_ids)) or "none"
+        dropped = ", ".join(sorted(b_ids - picked)) or "none"
+        st.info(f"**What changed:** budget ₹{b_budget:,} → ₹{state.budget:,}; "
+                f"expected views {b_views:,.0f} → {views:,.0f}. "
+                f"Added: {added}. Dropped: {dropped}.")
+
+    others = data[~data.creator_id.isin(picked)].copy()
+    others["per_rupee"] = others.predicted_mid / others.price_simulated
+    top_left = others.nlargest(5, "per_rupee")
+
+    q1, q2, q3 = st.columns(3)
+    first_out = top_left.creator_id.iloc[0]
+    q1.button(f"Why not {first_out}?", on_click=state.update, kwargs={"quick": f"why {first_out}"})
+    q2.button("What if I had ₹6 lakh?", on_click=state.update, kwargs={"quick": "cut to 6 lakh"})
+    biggest = plan.loc[plan.price_simulated.idxmax(), "creator_id"]
+    q3.button(f"Drop {biggest}", on_click=state.update, kwargs={"quick": f"remove {biggest}"})
+
+    tab1, tab2, tab3, tab4 = st.tabs(["The plan", "Trade-offs", "Agent disagreements", "Risks"])
+    with tab1:
+        st.bar_chart(plan.set_index("creator_id")["predicted_mid"])
         for _, c in plan.iterrows():
-            st.write(f"**{c.creator_id}:** {reason(c)}")
-        picked = set(plan.creator_id)
-        st.subheader("Where my agents disagree")
+            flag = " · please check" if c.check_flag else ""
+            with st.expander(f"{c.creator_id} · ₹{c.price_simulated:,.0f} (simulated) · "
+                             f"about {c.predicted_mid:,.0f} views{flag}"):
+                st.write(reason(c))
+    with tab2:
+        st.write("Strong options I did not pick:")
+        for _, c in top_left.iterrows():
+            st.write(f"**{c.creator_id}:** {c.predicted_mid:,.0f} expected views for "
+                     f"₹{c.price_simulated:,.0f}. {why_left_out(c, state.budget, state.removed)}")
+    with tab3:
         no_audit, _ = make_plan(data, state.budget, state.removed, audit=False)
         clashes = [c for _, c in no_audit.iterrows() if c.check_flag]
         for c in clashes:
-            verdict = ("Kept, within the smaller limit. Please check before paying."
-                       if c.creator_id in picked else
-                       "Left out. " + why_left_out(c, state.budget, state.removed))
-            st.write(f"**{c.creator_id}:** Influencer Intel expects "
-                     f"{c.predicted_mid:,.0f} views, but the Auditor flagged the numbers. {verdict}")
+            verdict = ("Kept within the smaller limit." if c.creator_id in picked
+                       else why_left_out(c, state.budget, state.removed))
+            st.warning(f"{c.creator_id}: the model expects {c.predicted_mid:,.0f} views, "
+                       f"but the Auditor flagged the numbers. {verdict}")
         if not clashes:
-            st.write("No flagged creator would have made this plan, even without the audit.")
+            st.write("The Auditor's flags did not change who is in this plan.")
+        st.write("Beauty topics were nearly flat, so the Trend Scout had little effect.")
+    with tab4:
+        st.write("The data is from 2019 and prices are made up. One video can do far worse "
+                 "or better than expected. In our tests, plans did not beat simply "
+                 "choosing by past median views.")
 
-        st.subheader("What I gave up")
-        others = data[~data.creator_id.isin(picked)].copy()
-        others["per_rupee"] = others.predicted_mid / others.price_simulated
-        for _, c in others.nlargest(5, "per_rupee").iterrows():
-            st.write(f"**{c.creator_id}:** {c.predicted_mid:,.0f} expected views for "
-                     f"₹{c.price_simulated:,.0f}. {why_left_out(c, state.budget, state.removed)}")
+    with st.expander("Compare two creators"):
+        names = sorted(data[data.beauty_share >= 0.2].creator_id)
+        chosen = st.multiselect("Pick two", names, max_selections=2)
+        for col, name in zip(st.columns(2), chosen):
+            c = data[data.creator_id == name].iloc[0]
+            col.metric(name, f"{c.predicted_mid:,.0f} views", f"₹{c.price_simulated:,.0f} simulated",
+                       delta_color="off")
+            col.write(reason(c))
+    with st.expander("What would a different budget buy?"):
+        rows = [{"Budget in lakh": n, "Expected views":
+                 make_plan(data, n * 100000, state.removed)[0].get("predicted_mid", pd.Series(dtype=float)).sum()}
+                for n in [2, 4, 6, 8, 10, 15]]
+        st.line_chart(pd.DataFrame(rows).set_index("Budget in lakh"))
+        st.caption("Rough totals of predictions with simulated prices. Not a promise.")
+    with st.expander("Changes so far"):
+        st.dataframe(pd.DataFrame(state.get("history", [])), hide_index=True)
+    with st.expander("How I work"):
+        st.write("A trained model predicts views. Simple rules check topic trends, unusual "
+                 "numbers and brand fit. An AI model reads your words. Code does the sums.")
 
-        st.subheader("What could prove this wrong")
-        st.write("The data is from 2019, prices are made up, one video can do far "
-                 "worse or better than expected, and beauty topics showed little growth.")
-        if st.button("Approve plan"):
-            state.approved = True
-        if state.approved:
-            st.success("Plan approved.")
+    b1, b2 = st.columns(2)
+    if b1.button("Approve plan", type="primary"):
+        state.approved = True
+        st.balloons()
+    b2.button("Start over", on_click=state.update, kwargs={"budget": None, "goal": ""})
+    if state.approved:
+        st.success("Plan approved.")
+        st.download_button("Download approved plan",
+                           plan[["creator_id", "price_simulated", "predicted_low",
+                                 "predicted_mid", "predicted_high"]].to_csv(index=False),
+                           "approved_plan.csv")
